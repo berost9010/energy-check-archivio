@@ -1,0 +1,44 @@
+# Prova: il ponte risponde a GitHub? Non salva niente, scrive solo l'esito.
+name: Prova ponte
+on: workflow_dispatch
+permissions: {}
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Chiede al ponte elenco, offerte e la pagina di un venditore
+        env:
+          PONTE: ${{ secrets.PONTE }}
+        run: |
+          cat > prova.mjs <<'FINE'
+          import { appendFileSync } from 'node:fs';
+          const P = (process.env.PONTE || '').trim().replace(/\/+$/, ''), R = [];
+          let ok = 0, tot = 0;
+          async function chiedi(nome, q, giudica) {
+            tot++; const t = Date.now(); let esito, bene = false, corpo = '';
+            try {
+              const r = await fetch(P + '/?' + q, { signal: AbortSignal.timeout(90000) });
+              corpo = await r.text();
+              const st = Number(r.headers.get('X-Stato')) || r.status;
+              bene = r.ok && st < 400 && giudica(corpo);
+              esito = `stato ${st}, ${(corpo.length / 1e6).toFixed(2)} MB`;
+            } catch (e) { esito = 'nessuna risposta: ' + e.name; }
+            if (bene) ok++;
+            R.push(`${bene ? '✅' : '❌'} ${nome}: ${esito}, ${((Date.now() - t) / 1000).toFixed(1)} s`);
+            return bene ? corpo : '';
+          }
+          if (!/^https:\/\//.test(P)) R.push('❌ Manca il segreto PONTE, o non comincia con https://');
+          else {
+            await chiedi('Versione del ponte', 'file=versione', c => Number(c) >= 3);
+            const e = await chiedi('Elenco dei file del Portale', 'file=elenco', c => c.includes('PO_Offerte_'));
+            const f = (e.match(/PO_Offerte_E_MLIBERO_\d{8}\.xml/) || [])[0];
+            if (f) await chiedi('Offerte luce di oggi', 'file=' + f, c => c.includes('<COD_OFFERTA>'));
+            await chiedi('Pagina di un venditore', 'pagina=' + encodeURIComponent('https://www.enercom.it/'), c => c.length > 1000);
+          }
+          R.push('', ok === 4 ? '✅ TUTTO BENE: il ponte risponde a GitHub.' : `⚠ Riuscite ${ok} prove su 4: manda questa schermata a Claude.`);
+          console.log(R.join('\n'));
+          if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, R.join('\n\n') + '\n');
+          process.exitCode = ok === 4 ? 0 : 1;
+          FINE
+          node prova.mjs
